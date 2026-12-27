@@ -127,35 +127,25 @@
     draw(data.enquiries||[]);
   }
 
-  /* ---------- Advance payment ----------
-     Phones: Razorpay Checkout opens on the UPI app list (GPay, PhonePe, Paytm, BHIM…).
-     Computers: a single-use, fixed-amount, expiring UPI QR.
-     The server sets the amount and verifies every payment with Razorpay; the browser
-     only ever gets order/QR ids and the PUBLIC key id. */
+  /* ---------- Advance payment (Pine Labs UPI) ----------
+     The server creates a Pine Labs order + UPI Intent payment and returns the
+     gateway-issued upi:// link. Phones: buttons that open GPay / PhonePe / Paytm /
+     any UPI app with the payment pre-filled. Computers: a QR of the same link.
+     Payment is confirmed only by the server checking the order with Pine Labs. */
   function payments(){
     const inr = (paise) => '₹' + (paise / 100).toLocaleString('en-IN', { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 });
     const PENDING_KEY = 'de_pending_payment';
     // Convenience check only; the server enforces the real minimum (PAY_MIN_INR).
     const PAY_MIN = Number(S.payments?.minInr || 200);
-    // Phone = mobile user agent, or a touch-first small screen.
-    const isPhone = () => /Android|iPhone|iPod|Mobile|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+    const isPhone = () => /Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
       (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820);
-    let modal, dialog, lastTrigger, pollTimer, tickTimer, current = null, forceQr = false, checkoutScript = null;
+    const isIOS = () => /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    // Android: one upi:// button opens the system chooser of installed UPI apps.
+    // iPhone has no chooser, so it gets one button per app.
+    const useChooser = () => !isIOS();
+    let modal, dialog, lastTrigger, pollTimer, tickTimer, current = null;
 
-    function loadCheckout(){
-      if (window.Razorpay) return Promise.resolve();
-      if (checkoutScript) return checkoutScript;
-      checkoutScript = new Promise((resolve, reject) => {
-        const s = document.createElement('script');
-        s.src = 'https://checkout.razorpay.com/v1/checkout.js';
-        s.async = true;
-        s.onload = () => window.Razorpay ? resolve() : reject(new Error('Checkout unavailable'));
-        s.onerror = () => { checkoutScript = null; s.remove(); reject(new Error('Checkout unavailable')); };
-        document.head.appendChild(s);
-      });
-      return checkoutScript;
-    }
-    const savePending = (p) => { try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ ...p, at: Date.now() })); } catch {} };
+    const savePending = (p) => { try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ id: p.id, token: p.token, amount: p.amount, closeBy: p.closeBy, at: Date.now() })); } catch {} };
     const clearPending = () => { try { sessionStorage.removeItem(PENDING_KEY); } catch {} };
 
     function build(){
@@ -179,36 +169,31 @@
                 <label>Mobile Number*<input name="phone" required inputmode="tel" maxlength="16" autocomplete="tel" placeholder="10-digit mobile"></label>
               </div>
               <div class="form-row">
-                <label>Email (for receipt)<input name="email" type="email" maxlength="120" autocomplete="email"></label>
+                <label>Email (for receipt)<input name="email" type="email" maxlength="50" autocomplete="email"></label>
                 <label>Enquiry / Quote Reference<input name="reference" maxlength="40" placeholder="Optional"></label>
               </div>
               <label>Advance Amount (₹)* <small class="pay-hint">Minimum ₹${PAY_MIN.toLocaleString('en-IN')}</small><input name="amount" required inputmode="decimal" maxlength="11" placeholder="e.g. 2500" autocomplete="off"></label>
               <p class="form-status" id="pay-form-status" role="status" aria-live="polite"></p>
-              <button class="btn btn-primary pay-submit" type="submit">Generate UPI QR →</button>
-              <button class="pay-alt" type="button" id="pay-alt" hidden>Show a QR code instead</button>
-              <small class="form-disclaimer">Payments are processed securely by Razorpay. Deep Enterprises never sees your UPI PIN or bank details.</small>
+              <button class="btn btn-primary pay-submit" type="submit">Continue to Pay →</button>
+              <small class="form-disclaimer">Payments are processed securely by Pine Labs through your UPI app. Deep Enterprises never sees your UPI PIN or bank details.</small>
             </form>
           </div>
 
-          <div class="pay-step" data-step="qr" hidden>
-            <span class="eyebrow dark">SCAN TO PAY</span>
-            <h2>Scan with any UPI app</h2>
+          <div class="pay-step" data-step="pay" hidden>
+            <span class="eyebrow dark" id="pay-pay-eyebrow">PAY WITH UPI</span>
+            <h2 id="pay-pay-title">Choose your UPI app</h2>
             <p class="pay-amount" id="pay-amount"></p>
-            <div class="pay-qr"><img id="pay-qr-img" alt="UPI QR code for this payment"></div>
-            <p class="pay-timer">QR expires in <b id="pay-countdown">--:--</b></p>
+            <div class="pay-apps" id="pay-apps">
+              <a class="pay-app" data-app="gpay" href="#"><span class="pay-app-dot gpay" aria-hidden="true">G</span>Google Pay</a>
+              <a class="pay-app" data-app="phonepe" href="#"><span class="pay-app-dot phonepe" aria-hidden="true">P</span>PhonePe</a>
+              <a class="pay-app" data-app="paytm" href="#"><span class="pay-app-dot paytm" aria-hidden="true">₹</span>Paytm</a>
+              <a class="pay-app" data-app="upi" href="#"><span class="pay-app-dot upi" aria-hidden="true">U</span>UPI All (BHIM &amp; other apps)</a>
+            </div>
+            <div class="pay-qr" id="pay-qr-box"><img id="pay-qr-img" alt="UPI QR code for this payment"></div>
+            <button class="pay-alt" type="button" id="pay-toggle-qr"></button>
+            <p class="pay-timer">Complete payment within <b id="pay-countdown">--:--</b></p>
             <p class="pay-live" id="pay-live" role="status" aria-live="polite"><span class="pay-spinner" aria-hidden="true"></span> Waiting for payment…</p>
-            <p class="pay-test" id="pay-test" hidden>Test mode: no real money will be charged.</p>
-            <ul class="pay-tips">
-              <li>Works with Google Pay, PhonePe, Paytm, BHIM and bank UPI apps.</li>
-              <li>On a phone? Take a screenshot and use your UPI app's "scan from gallery" option.</li>
-              <li>Keep this window open until the payment is confirmed.</li>
-            </ul>
-          </div>
-
-          <div class="pay-step pay-result" data-step="verify" hidden>
-            <span class="pay-spinner pay-spinner-lg" aria-hidden="true"></span>
-            <h2>Confirming Your Payment</h2>
-            <p id="pay-verify-text" role="status" aria-live="polite">Checking with Razorpay. Please don't pay again or close this page.</p>
+            <ul class="pay-tips" id="pay-tips"></ul>
           </div>
 
           <div class="pay-step pay-result" data-step="done" hidden>
@@ -222,8 +207,8 @@
 
           <div class="pay-step pay-result" data-step="expired" hidden>
             <div class="pay-icon warn" aria-hidden="true">!</div>
-            <h2 id="pay-expired-title">QR Code Expired</h2>
-            <p><span id="pay-expired-text">No payment was received before the QR code expired.</span> If you already paid, don't pay again. Please call us at <a href="tel:${esc(phoneHref(S.company?.phone||''))}">${esc(S.company?.phone||'')}</a>.</p>
+            <h2 id="pay-expired-title">Payment Not Completed</h2>
+            <p><span id="pay-expired-text">No payment was received in time.</span> If money was debited, don't pay again. Please call us at <a href="tel:${esc(phoneHref(S.company?.phone||''))}">${esc(S.company?.phone||'')}</a>.</p>
             <div class="detail-actions"><button type="button" class="btn btn-primary" id="pay-retry">Try Again</button><button type="button" class="btn btn-outline-red" data-pay-close>Close</button></div>
           </div>
         </div>`;
@@ -231,9 +216,13 @@
       dialog = qs('.pay-dialog', modal);
 
       qsa('[data-pay-close]', modal).forEach(b => b.addEventListener('click', close));
-      qs('#pay-retry', modal).addEventListener('click', () => { setMode(); step('form'); });
+      qs('#pay-retry', modal).addEventListener('click', () => step('form'));
       qs('#pay-form', modal).addEventListener('submit', submit);
-      qs('#pay-alt', modal).addEventListener('click', () => { forceQr = !forceQr; setMode(); });
+      qs('#pay-toggle-qr', modal).addEventListener('click', () => setView(!showingQr));
+      qsa('.pay-app', modal).forEach(a => a.addEventListener('click', (e) => {
+        if (!current || a.getAttribute('href') === '#') { e.preventDefault(); return; }
+        qs('#pay-live', modal).innerHTML = '<span class="pay-spinner" aria-hidden="true"></span> Complete the payment in your UPI app, then come back here…';
+      }));
       modal.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { e.preventDefault(); close(); return; }
         if (e.key !== 'Tab') return;
@@ -242,6 +231,10 @@
         const first = f[0], last = f[f.length - 1];
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      });
+      // Coming back from the UPI app: check immediately instead of waiting for the next poll.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && current) { clearTimeout(pollTimer); poll(current, 0); }
       });
     }
 
@@ -254,25 +247,38 @@
 
     function stopTimers(){ clearTimeout(pollTimer); clearInterval(tickTimer); pollTimer = tickTimer = null; }
 
-    const useApps = () => isPhone() && !forceQr;
-    function setMode(){
-      const apps = useApps();
-      qs('#pay-form-sub', modal).textContent = apps
-        ? 'Pay the advance amount agreed with our team. Choose your UPI app (GPay, PhonePe, Paytm, BHIM…) on the next screen.'
-        : 'Pay the advance amount agreed with our team. A one-time UPI QR code will be created for this payment only.';
-      qs('.pay-submit', modal).textContent = apps ? 'Pay with UPI App →' : 'Generate UPI QR →';
-      const alt = qs('#pay-alt', modal);
-      alt.hidden = !isPhone();
-      alt.textContent = forceQr ? 'Pay with a UPI app instead' : 'Show a QR code instead';
+    let showingQr = false;
+    function setView(qr){
+      showingQr = qr;
+      qs('#pay-apps', modal).hidden = qr;
+      qs('#pay-qr-box', modal).hidden = !qr;
+      qs('#pay-pay-eyebrow', modal).textContent = qr ? 'SCAN TO PAY' : 'PAY WITH UPI';
+      qs('#pay-pay-title', modal).textContent = qr ? 'Scan with any UPI app' : (useChooser() ? 'Pay with your UPI app' : 'Choose your UPI app');
+      const chooser = useChooser();
+      qs('#pay-apps', modal).classList.toggle('chooser', chooser);
+      qsa('.pay-app:not([data-app="upi"])', modal).forEach((a) => { a.hidden = chooser; });
+      qs('[data-app="upi"]', modal).lastChild.textContent = chooser ? 'Pay with UPI App' : 'UPI All (BHIM & other apps)';
+      const t = qs('#pay-toggle-qr', modal);
+      t.hidden = !isPhone();
+      t.textContent = qr ? 'Pay with a UPI app on this phone instead' : 'Show a QR code instead';
+      qs('#pay-tips', modal).innerHTML = (qr
+        ? ['Open Google Pay, PhonePe, Paytm, BHIM or your bank\u2019s UPI app and scan this code.', 'The amount is already filled in.', 'Keep this window open until the payment is confirmed.']
+        : useChooser()
+          ? ['Tap the button and pick your UPI app (GPay, PhonePe, Paytm, BHIM…) from your phone\u2019s list.', 'The amount is already filled in. Enter your UPI PIN, then come back to this page.', 'If an app opens directly, that\u2019s your phone\u2019s default UPI app.']
+          : ['Tap your app. It opens with the amount already filled in.', 'Enter your UPI PIN, then come back to this page.', 'Don\u2019t see your app? Use the QR option.']
+      ).map(x => `<li>${esc(x)}</li>`).join('');
     }
 
     function open(product, trigger){
       if (!modal) build();
       lastTrigger = trigger;
-      stopTimers(); current = null; forceQr = false; setMode();
+      stopTimers(); current = null;
       const form = qs('#pay-form', modal);
       form.elements.product.value = product;
       qs('#pay-product-label', modal).textContent = product;
+      qs('#pay-form-sub', modal).textContent = isPhone()
+        ? 'Pay the advance amount agreed with our team. Your UPI app (GPay, PhonePe, Paytm, BHIM…) opens on the next step.'
+        : 'Pay the advance amount agreed with our team. A UPI QR code for this payment appears on the next step.';
       qs('#pay-form-status', modal).textContent = ''; qs('#pay-form-status', modal).className = 'form-status';
       modal.hidden = false; document.body.classList.add('pay-open');
       step('form');
@@ -297,166 +303,48 @@
       if (!/^\d{1,7}(\.\d{1,2})?$/.test(amt) || Number(amt) <= 0) return fail('Please enter a valid amount, e.g. 2500 or 2500.50.', 'amount');
       if (Number(amt) < PAY_MIN) return fail(`Minimum advance amount is ₹${PAY_MIN.toLocaleString('en-IN')}.`, 'amount');
 
-      if (useApps()) return startCheckout(form, { ...data, amount: amt }, status, btn, fail);
-
-      status.className = 'form-status'; status.textContent = 'Creating a secure UPI QR…';
+      status.className = 'form-status'; status.textContent = 'Creating a secure UPI payment…';
       btn.disabled = true;
       try {
         const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 30000);
-        const res = await fetch('/api/pay-qr', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ ...data, amount: amt }), signal: ctrl.signal }).finally(() => clearTimeout(t));
+        const res = await fetch('/api/pay-upi', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ ...data, amount: amt }), signal: ctrl.signal }).finally(() => clearTimeout(t));
         const out = await res.json().catch(() => ({}));
-        if (!res.ok || !out.id) throw new Error(out.error || 'Could not create the payment QR. Please try again or call us.');
-        showQr(out);
+        if (!res.ok || !out.id) throw new Error(out.error || 'Could not start the payment. Please try again or call us.');
+        status.textContent = '';
+        showPay(out);
       } catch (err) {
         fail(err.name === 'AbortError' ? 'The request timed out. Please try again.' : err.message);
       } finally { btn.disabled = false; }
     }
 
-    // Phone flow: server creates the order -> Razorpay Checkout (UPI apps only) -> server verifies.
-    async function startCheckout(form, data, status, btn, fail){
-      status.className = 'form-status'; status.textContent = 'Starting secure payment…';
-      btn.disabled = true;
-      let o;
-      try {
-        const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 30000);
-        const [res] = await Promise.all([
-          fetch('/api/pay-order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(data), signal: ctrl.signal }).finally(() => clearTimeout(t)),
-          loadCheckout(),
-        ]);
-        o = await res.json().catch(() => ({}));
-        if (!res.ok || !o.orderId) throw new Error(o.error || 'Could not start the payment. Please try again or call us.');
-      } catch (err) {
-        btn.disabled = false;
-        if (err.message === 'Checkout unavailable') { forceQr = true; setMode(); return fail('The UPI app screen could not load. Please use the QR code option instead.'); }
-        return fail(err.name === 'AbortError' ? 'The request timed out. Please try again.' : err.message);
-      }
+    // Only gateway-issued UPI links are ever placed on the buttons.
+    const safeLink = (v, prefix) => (typeof v === 'string' && v.startsWith(prefix) ? v : '#');
 
-      const q = { id: o.orderId, token: o.token, amount: o.amount, kind: 'order' };
+    function showPay(q){
       current = q;
       savePending(q);
-      let settled = false;
-      const prefill = { name: o.prefill.name, contact: o.prefill.contact };
-      if (o.prefill.email) prefill.email = o.prefill.email;
-
-      const rzp = new window.Razorpay({
-        key: o.key,
-        order_id: o.orderId,
-        amount: o.amount,
-        currency: 'INR',
-        name: S.company?.name || 'Deep Enterprises',
-        description: o.description,
-        prefill,
-        readonly: { contact: true, email: Boolean(o.prefill.email), name: true },
-        theme: { color: '#c92026' },
-        retry: { enabled: true, max_count: 3 },
-        config: {
-          display: {
-            // One instrument per app, so each app is shown directly on the first screen
-            // (no extra "UPI" tap). A separate "UPI All" block covers any other UPI app.
-            blocks: {
-              upi: {
-                name: 'Pay using UPI',
-                instruments: ['google_pay', 'phonepe', 'paytm', 'bhim'].map((app) => ({ method: 'upi', flows: ['intent'], apps: [app] })),
-              },
-              upi_all: {
-                name: 'UPI All',
-                instruments: [{ method: 'upi', flows: ['intent'] }],
-              },
-            },
-            sequence: ['block.upi', 'block.upi_all'],
-            preferences: { show_default_blocks: false },
-          },
-        },
-        handler: (resp) => { settled = true; showModal(); verify(q, resp); },
-        modal: {
-          ondismiss: () => {
-            if (settled) return;
-            showModal();
-            // The customer may have paid in the UPI app and then closed the sheet: check first.
-            step('verify');
-            qs('#pay-verify-text', modal).textContent = 'Checking whether the payment went through…';
-            (async () => {
-              let st = 'unknown';
-              for (let i = 0; i < 3 && st !== 'paid'; i++) {
-                if (i) await new Promise((r) => setTimeout(r, 4000));
-                st = await checkOnce(q);
-              }
-              return st;
-            })().then((st) => {
-              if (current !== q) return;
-              if (st === 'paid') return paid(q);
-              clearPending(); current = null;
-              step('form');
-              status.className = 'form-status error';
-              status.textContent = 'Payment was not completed. You can try again, or use the QR code option. If money was debited, don\u2019t pay again; call us and we\u2019ll confirm it.';
-            });
-          },
-        },
-      });
-      rzp.on('payment.failed', (resp) => {
-        console.warn('Payment failed', resp?.error?.code, resp?.error?.reason);
-      });
-      btn.disabled = false;
-      status.textContent = '';
-      hideModal();
-      rzp.open();
-    }
-
-    async function verify(q, resp){
-      step('verify');
-      qs('#pay-verify-text', modal).textContent = 'Checking with Razorpay. Please don\u2019t pay again or close this page.';
-      for (let attempt = 0; attempt < 4; attempt++) {
-        try {
-          const res = await fetch('/api/pay-verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-            body: JSON.stringify({ razorpay_order_id: resp.razorpay_order_id, razorpay_payment_id: resp.razorpay_payment_id, razorpay_signature: resp.razorpay_signature, t: q.token }) });
-          const out = await res.json().catch(() => ({}));
-          if (current !== q) return;
-          if (out.status === 'paid') return paid(q, resp.razorpay_payment_id);
-          if (res.status === 400 || res.status === 403 || out.status === 'failed') break;
-        } catch { /* network: retry */ }
-        await new Promise((r) => setTimeout(r, 2500));
-      }
-      // Not confirmed yet (e.g. capture still processing): keep checking quietly.
-      qs('#pay-verify-text', modal).textContent = 'Still confirming with Razorpay… This can take a minute. Please don\u2019t pay again.';
-      q.closeBy = Math.floor(Date.now() / 1000) + 10 * 60;
+      qs('#pay-amount', modal).textContent = inr(q.amount);
+      const l = q.links || {};
+      qs('[data-app="gpay"]', modal).href = safeLink(l.gpay, 'tez://upi/pay?');
+      qs('[data-app="phonepe"]', modal).href = safeLink(l.phonepe, 'phonepe://pay?');
+      qs('[data-app="paytm"]', modal).href = safeLink(l.paytm, 'paytmmp://pay?');
+      qs('[data-app="upi"]', modal).href = safeLink(l.upi, 'upi://pay?');
+      qs('#pay-qr-img', modal).src = typeof q.qr === 'string' && q.qr.startsWith('data:image/png;base64,') ? q.qr : '';
+      qs('#pay-live', modal).innerHTML = '<span class="pay-spinner" aria-hidden="true"></span> Waiting for payment…';
+      setView(!isPhone());
+      step('pay');
+      startCountdown(q);
       poll(q, 0);
     }
 
-    async function checkOnce(q){
-      try {
-        const res = await fetch(`/api/pay-status?id=${encodeURIComponent(q.id)}&t=${encodeURIComponent(q.token)}`, { credentials: 'same-origin', cache: 'no-store' });
-        return (await res.json().catch(() => ({}))).status || 'unknown';
-      } catch { return 'unknown'; }
-    }
-
-    // Our dialog steps aside while Razorpay's sheet is open.
-    function hideModal(){ modal.hidden = true; }
-    function showModal(){ modal.hidden = false; document.body.classList.add('pay-open'); }
-
-    function showExpired(q){
-      stopTimers(); clearPending();
-      const order = q.kind === 'order';
-      qs('#pay-expired-title', modal).textContent = order ? 'Payment Not Confirmed Yet' : 'QR Code Expired';
-      qs('#pay-expired-text', modal).textContent = order
-        ? 'We could not confirm this payment yet. If money was debited, it will be confirmed automatically or refunded by your bank.'
-        : 'No payment was received before the QR code expired.';
-      step('expired');
-    }
-
-    function showQr(q){
-      current = q;
-      qs('#pay-amount', modal).textContent = inr(q.amount);
-      qs('#pay-qr-img', modal).src = q.image;
-      qs('#pay-test', modal).hidden = !q.test;
-      qs('#pay-live', modal).innerHTML = '<span class="pay-spinner" aria-hidden="true"></span> Waiting for payment…';
-      step('qr');
+    function startCountdown(q){
+      clearInterval(tickTimer);
       const cd = qs('#pay-countdown', modal);
       const tick = () => {
         const left = Math.max(0, q.closeBy - Math.floor(Date.now() / 1000));
         cd.textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
       };
       tick(); tickTimer = setInterval(tick, 1000);
-      poll(q, 0);
     }
 
     async function poll(q, misses){
@@ -467,45 +355,51 @@
         const out = await res.json().catch(() => ({}));
         if (current !== q) return;
         if (out.status === 'paid') return paid(q);
-        if (out.status === 'expired' || out.status === 'closed') return showExpired(q);
+        if (out.status === 'failed') return showExpired('Payment Failed', 'The payment was declined or cancelled in the UPI app.');
         if (res.status === 429) {
-          // Server asked us to slow down: wait, keep the normal waiting message.
           next = Math.min(30, Math.max(5, Number(res.headers.get('Retry-After')) || 15)) * 1000;
           pollTimer = setTimeout(() => poll(q, misses), next);
           return;
         }
         misses = res.ok ? 0 : misses + 1;
       } catch { misses += 1; }
-      // Past expiry: one final check, then show expired.
-      if (Math.floor(Date.now() / 1000) > q.closeBy + 20) return showExpired(q);
-      if (misses > 2) {
-        qs(q.kind === 'order' ? '#pay-verify-text' : '#pay-live', modal).textContent = 'Checking payment status… (connection issue, retrying)';
-        next = 8000;
-      }
+      if (Math.floor(Date.now() / 1000) > q.closeBy + 20) return showExpired('Payment Not Completed', 'No payment was received in time.');
+      if (misses > 2) { qs('#pay-live', modal).textContent = 'Checking payment status… (connection issue, retrying)'; next = 8000; }
       pollTimer = setTimeout(() => poll(q, misses), next);
     }
 
-    function paid(q, paymentId){
-      stopTimers(); clearPending();
-      showModal();
+    function showExpired(title, text){
+      stopTimers(); clearPending(); current = null;
+      qs('#pay-expired-title', modal).textContent = title;
+      qs('#pay-expired-text', modal).textContent = text;
+      step('expired');
+    }
+
+    function paid(q){
+      stopTimers(); clearPending(); current = null;
+      modal.hidden = false; document.body.classList.add('pay-open');
       qs('#pay-done-text', modal).textContent = `We have received your advance payment of ${inr(q.amount)}.`;
-      qs('#pay-done-ref', modal).textContent = paymentId || q.id;
+      qs('#pay-done-ref', modal).textContent = q.id;
       step('done');
     }
 
     // Phone browsers sometimes reload the page while the customer is in the UPI app.
-    // If a payment was in progress in this tab, resume confirming it.
     function resumePending(){
       let p = null;
       try { p = JSON.parse(sessionStorage.getItem(PENDING_KEY) || 'null'); } catch {}
       if (!p || !p.id || !p.token || Date.now() - p.at > 30 * 60 * 1000) return clearPending();
       if (!modal) build();
-      setMode();
-      const q = { id: p.id, token: p.token, amount: p.amount, kind: p.kind || 'order', closeBy: Math.floor(Date.now() / 1000) + 90 };
+      const q = { id: p.id, token: p.token, amount: p.amount, closeBy: Math.max(p.closeBy || 0, Math.floor(Date.now() / 1000) + 90) };
       current = q;
-      showModal();
-      step('verify');
-      qs('#pay-verify-text', modal).textContent = 'Checking your recent payment with Razorpay… Please don\u2019t pay again.';
+      modal.hidden = false; document.body.classList.add('pay-open');
+      qs('#pay-amount', modal).textContent = inr(q.amount);
+      qs('#pay-apps', modal).hidden = true; qs('#pay-qr-box', modal).hidden = true; qs('#pay-toggle-qr', modal).hidden = true;
+      qs('#pay-pay-eyebrow', modal).textContent = 'CHECKING PAYMENT';
+      qs('#pay-pay-title', modal).textContent = 'Confirming your payment';
+      qs('#pay-tips', modal).innerHTML = '<li>Please don\u2019t pay again while we confirm.</li>';
+      qs('#pay-live', modal).innerHTML = '<span class="pay-spinner" aria-hidden="true"></span> Checking your recent payment…';
+      step('pay');
+      startCountdown(q);
       poll(q, 0);
     }
 

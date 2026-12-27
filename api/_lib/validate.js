@@ -41,7 +41,7 @@ function parsePayment(b) {
   return { data: { name, phone, email, product, reference, paise } };
 }
 
-// Stored on the QR / order, shown next to the payment in the Razorpay dashboard.
+// Stored on the Pine Labs order (merchant_metadata), shown next to the payment in the dashboard.
 const paymentNotes = (d) => ({
   purpose: 'Advance order',
   customer_name: d.name,

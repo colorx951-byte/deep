@@ -1,5 +1,5 @@
 // GET /api/health: uptime check. Reports which services are configured (never the values).
-const { razorpayConfigured, testMode } = require('./_lib/razorpay');
+const { pinelabsConfigured } = require('./_lib/pinelabs');
 const { mailConfigured } = require('./_lib/mail');
 
 module.exports = function handler(req, res) {
@@ -9,8 +9,7 @@ module.exports = function handler(req, res) {
   res.end(JSON.stringify({
     ok: true,
     email: mailConfigured(),
-    payments: razorpayConfigured() ? (testMode() ? 'test' : 'live') : false,
-    webhook: Boolean(process.env.RAZORPAY_WEBHOOK_SECRET),
+    payments: pinelabsConfigured() ? 'pinelabs-live' : false,
     time: new Date().toISOString(),
   }));
 };

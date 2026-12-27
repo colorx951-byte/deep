@@ -7,7 +7,8 @@
     "dev": "node serve.js"
   },
   "dependencies": {
-    "nodemailer": "10.0.15"
+    "nodemailer": "10.0.15",
+    "qrcode": "1.5.4"
   },
   "engines": {
     "node": ">=20"

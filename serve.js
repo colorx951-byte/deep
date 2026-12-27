@@ -12,11 +12,9 @@ const PORT = Number(process.env.PORT || 3000);
 const API = {
   '/api/enquiries': require('./api/enquiries'),
   '/api/health': require('./api/health'),
-  '/api/pay-qr': require('./api/pay-qr'),
+  '/api/pay-upi': require('./api/pay-upi'),
   '/api/pay-status': require('./api/pay-status'),
-  '/api/pay-order': require('./api/pay-order'),
-  '/api/pay-verify': require('./api/pay-verify'),
-  '/api/razorpay-webhook': require('./api/razorpay-webhook'),
+  '/api/pinelabs-webhook': require('./api/pinelabs-webhook'),
 };
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
